@@ -133,7 +133,13 @@
         }
 
 
-        const resizeObserver = new ResizeObserver((entries) => {window.webkit.messageHandlers.sizeChangeHandler.postMessage(entries[0].borderBoxSize[0].blockSize)});
+        const resizeObserver = new ResizeObserver((entries) => {
+            const entry = entries[0];
+            const height = entry?.borderBoxSize?.[0]?.blockSize ?? entry?.contentRect?.height;
+            if (typeof height === 'number' && Number.isFinite(height)) {
+                window.webkit.messageHandlers.sizeChangeHandler.postMessage(height);
+            }
+        });
         resizeObserver.observe(markdownRenderedElement);
     </script>
 </body>

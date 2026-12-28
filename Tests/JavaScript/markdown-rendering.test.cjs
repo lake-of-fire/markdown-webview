@@ -11,19 +11,22 @@ const template = fs.readFileSync(path.join(resources, 'template'), 'utf8')
 function loadRenderer({ texmath, katex } = {}) {
   const renderedElement = { innerHTML: '' }
   const renderedMessages = []
+  const sizeMessages = []
+  let resizeCallback
   const context = vm.createContext({
     document: {
       getElementById: () => renderedElement,
       querySelectorAll: () => []
     },
     ResizeObserver: class {
+      constructor(callback) { resizeCallback = callback }
       observe() {}
     },
     atob: value => Buffer.from(value, 'base64').toString('binary'),
     webkit: {
       messageHandlers: {
         renderedContentHandler: { postMessage: value => renderedMessages.push(value) },
-        sizeChangeHandler: { postMessage() {} }
+        sizeChangeHandler: { postMessage: value => sizeMessages.push(value) }
       }
     },
     texmath,
@@ -41,7 +44,9 @@ function loadRenderer({ texmath, katex } = {}) {
       context.updateWithMarkdownContentBase64Encoded(Buffer.from(markdown, 'utf8').toString('base64'))
       return renderedElement.innerHTML
     },
-    renderedMessages
+    renderedMessages,
+    sizeMessages,
+    invokeResize: entries => resizeCallback(entries)
   }
 }
 
@@ -85,4 +90,12 @@ test('the math plugin receives its engine and options when both scripts loaded',
   assert.equal(installedOptions.katexOptions.throwOnError, false)
   assert.ok(installedOptions.delimiters.includes('dollars'))
   assert.match(renderer.render('**Online** rendering'), /<strong>Online<\/strong>/)
+})
+
+test('ResizeObserver falls back to contentRect.height when borderBoxSize is unavailable', () => {
+  const renderer = loadRenderer()
+  renderer.invokeResize([{ contentRect: { height: 240 } }])
+  renderer.invokeResize([{ borderBoxSize: [{ blockSize: 312 }], contentRect: { height: 240 } }])
+  renderer.invokeResize([])
+  assert.deepEqual(renderer.sizeMessages, [240, 312])
 })
