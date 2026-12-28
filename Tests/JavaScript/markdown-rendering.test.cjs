@@ -11,7 +11,9 @@ const template = fs.readFileSync(path.join(resources, 'template'), 'utf8')
 function loadRenderer({ codeBlock } = {}) {
   const renderedElement = { innerHTML: '' }
   const renderedMessages = []
+  const sizeMessages = []
   const copyMessages = []
+  let resizeCallback
   const timers = []
   const assets = []
   const assetRequestSnapshots = []
@@ -36,6 +38,7 @@ function loadRenderer({ codeBlock } = {}) {
       }
     },
     ResizeObserver: class {
+      constructor(callback) { resizeCallback = callback }
       observe() {}
     },
     setTimeout: callback => timers.push(callback),
@@ -43,7 +46,7 @@ function loadRenderer({ codeBlock } = {}) {
     webkit: {
       messageHandlers: {
         renderedContentHandler: { postMessage: value => renderedMessages.push(value) },
-        sizeChangeHandler: { postMessage() {} },
+        sizeChangeHandler: { postMessage: value => sizeMessages.push(value) },
         copyToPasteboard: { postMessage: value => copyMessages.push(value) }
       }
     }
@@ -81,6 +84,8 @@ function loadRenderer({ codeBlock } = {}) {
     assets,
     assetRequestSnapshots,
     renderedMessages,
+    sizeMessages,
+    invokeResize: entries => resizeCallback(entries),
     copyMessages
   }
 }
@@ -247,4 +252,12 @@ test('copy controls have a local label and preserve code whitespace while assets
   assert.equal(button.textContent, 'Copied')
   renderer.finishCopyFeedback()
   assert.equal(button.textContent, 'Copy')
+})
+
+test('ResizeObserver falls back to contentRect.height when borderBoxSize is unavailable', () => {
+  const renderer = loadRenderer()
+  renderer.invokeResize([{ contentRect: { height: 240 } }])
+  renderer.invokeResize([{ borderBoxSize: [{ blockSize: 312 }], contentRect: { height: 240 } }])
+  renderer.invokeResize([])
+  assert.deepEqual(renderer.sizeMessages, [240, 312])
 })
