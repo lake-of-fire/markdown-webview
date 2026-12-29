@@ -119,10 +119,38 @@ import WebKit
                     print("Failed to load resources.")
                     return
                 }
+                let stylesheet = Self.sanitizeStylesheetForHTML(self.parent.customStylesheet ?? defaultStylesheet)
                 let htmlString = templateString
                     .replacingOccurrences(of: "PLACEHOLDER_SCRIPT", with: script)
-                    .replacingOccurrences(of: "PLACEHOLDER_STYLESHEET", with: self.parent.customStylesheet ?? defaultStylesheet)
+                    .replacingOccurrences(of: "PLACEHOLDER_STYLESHEET", with: stylesheet)
                 platformView.loadHTMLString(htmlString, baseURL: nil)
+            }
+
+            static func sanitizeStylesheetForHTML(_ css: String) -> String {
+                css.replacingOccurrences(of: "</", with: "<\\/")
+            }
+
+            static func navigationPolicy(
+                for navigationType: WKNavigationType,
+                url: URL?,
+                isMainFrame: Bool,
+                hasCustomLinkHandler: Bool
+            ) -> (policy: WKNavigationActionPolicy, externalURLToOpen: URL?) {
+                if navigationType == .linkActivated {
+                    guard let url else { return (.cancel, nil) }
+                    if hasCustomLinkHandler {
+                        return (.cancel, nil)
+                    }
+                    let allowedSchemes: Set<String> = ["http", "https", "mailto"]
+                    if let scheme = url.scheme?.lowercased(), allowedSchemes.contains(scheme) {
+                        return (.cancel, url)
+                    }
+                    return (.cancel, nil)
+                }
+                if navigationType == .other, isMainFrame, url?.absoluteString == "about:blank" {
+                    return (.allow, nil)
+                }
+                return (.cancel, nil)
             }
 
             func dismantle() {
@@ -140,25 +168,27 @@ import WebKit
             }
 
             public func webView(_: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
-                if navigationAction.navigationType == .linkActivated {
-                    guard let url = navigationAction.request.url else { return .cancel }
-
+                let decision = Self.navigationPolicy(
+                    for: navigationAction.navigationType,
+                    url: navigationAction.request.url,
+                    isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true,
+                    hasCustomLinkHandler: parent.linkActivationHandler != nil
+                )
+                if navigationAction.navigationType == .linkActivated,
+                   let url = navigationAction.request.url {
                     if let linkActivationHandler = parent.linkActivationHandler {
                         linkActivationHandler(url)
-                    } else {
+                    } else if let externalURL = decision.externalURLToOpen {
                         #if os(macOS)
-                            NSWorkspace.shared.open(url)
+                            NSWorkspace.shared.open(externalURL)
                         #elseif os(iOS)
                             DispatchQueue.main.async {
-                                Task { await UIApplication.shared.open(url) }
+                                Task { await UIApplication.shared.open(externalURL) }
                             }
                         #endif
                     }
-
-                    return .cancel
-                } else {
-                    return .allow
                 }
+                return decision.policy
             }
 
             public func userContentController(_: WKUserContentController, didReceive message: WKScriptMessage) {
