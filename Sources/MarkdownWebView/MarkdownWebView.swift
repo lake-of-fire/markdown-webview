@@ -40,7 +40,7 @@ import WebKit
         func updatePlatformView(_ platformView: CustomWebView, context: Context) {
             context.coordinator.parent = self
             guard !platformView.isLoading else { return } /// This function might be called when the page is still loading, at which time `window.proxy` is not available yet.
-            platformView.updateMarkdownContent(markdownContent)
+            context.coordinator.applyParentUpdates()
         }
 
         #if os(macOS)
@@ -68,10 +68,33 @@ import WebKit
         public class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
             var parent: MarkdownWebView
             let platformView: CustomWebView
+            private let templateString: String?
+            private let script: String?
+            let defaultStylesheet: String
 
             init(parent: MarkdownWebView) {
                 self.parent = parent
                 platformView = .init()
+                #if os(macOS)
+                    let defaultStylesheetFileName = "default-macOS"
+                #elseif os(iOS)
+                    let defaultStylesheetFileName = "default-iOS"
+                #endif
+                if let templateFileURL = Bundle.module.url(forResource: "template", withExtension: ""),
+                   let template = try? String(contentsOf: templateFileURL),
+                   let scriptFileURL = Bundle.module.url(forResource: "script", withExtension: ""),
+                   let loadedScript = try? String(contentsOf: scriptFileURL),
+                   let defaultStylesheetFileURL = Bundle.module.url(forResource: defaultStylesheetFileName, withExtension: ""),
+                   let loadedStylesheet = try? String(contentsOf: defaultStylesheetFileURL) {
+                    templateString = template
+                    script = loadedScript
+                    defaultStylesheet = loadedStylesheet
+                } else {
+                    templateString = nil
+                    script = nil
+                    defaultStylesheet = ""
+                    print("Failed to load resources.")
+                }
                 super.init()
 
                 platformView.navigationDelegate = self
@@ -104,26 +127,24 @@ import WebKit
                 platformView.configuration.userContentController.add(self, name: "renderedContentHandler")
                 platformView.configuration.userContentController.add(self, name: "copyToPasteboard")
 
-                #if os(macOS)
-                    let defaultStylesheetFileName = "default-macOS"
-                #elseif os(iOS)
-                    let defaultStylesheetFileName = "default-iOS"
-                #endif
-                guard let templateFileURL = Bundle.module.url(forResource: "template", withExtension: ""),
-                      let templateString = try? String(contentsOf: templateFileURL),
-                      let scriptFileURL = Bundle.module.url(forResource: "script", withExtension: ""),
-                      let script = try? String(contentsOf: scriptFileURL),
-                      let defaultStylesheetFileURL = Bundle.module.url(forResource: defaultStylesheetFileName, withExtension: ""),
-                      let defaultStylesheet = try? String(contentsOf: defaultStylesheetFileURL)
-                else {
-                    print("Failed to load resources.")
-                    return
-                }
-                let stylesheet = Self.sanitizeStylesheetForHTML(self.parent.customStylesheet ?? defaultStylesheet)
+                loadTemplate()
+            }
+
+            func loadTemplate() {
+                guard let templateString, let script else { return }
+                let initialStylesheet = parent.customStylesheet ?? defaultStylesheet
+                let sanitized = Self.sanitizeStylesheetForHTML(initialStylesheet)
                 let htmlString = templateString
                     .replacingOccurrences(of: "PLACEHOLDER_SCRIPT", with: script)
-                    .replacingOccurrences(of: "PLACEHOLDER_STYLESHEET", with: stylesheet)
+                    .replacingOccurrences(of: "PLACEHOLDER_STYLESHEET", with: sanitized)
+                platformView.resetAppliedState()
+                platformView.markInitialStylesheetApplied(initialStylesheet)
                 platformView.loadHTMLString(htmlString, baseURL: nil)
+            }
+
+            func applyParentUpdates() {
+                platformView.updateStylesheet(parent.customStylesheet ?? defaultStylesheet)
+                platformView.updateMarkdownContent(parent.markdownContent)
             }
 
             static func sanitizeStylesheetForHTML(_ css: String) -> String {
@@ -164,14 +185,20 @@ import WebKit
 
             /// Update the content on first finishing loading.
             public func webView(_ webView: WKWebView, didFinish _: WKNavigation!) {
-                (webView as! CustomWebView).updateMarkdownContent(parent.markdownContent, force: true)
+                let customWebView = webView as! CustomWebView
+                customWebView.updateStylesheet(parent.customStylesheet ?? defaultStylesheet)
+                customWebView.updateMarkdownContent(parent.markdownContent, force: true)
+            }
+
+            public func webViewWebContentProcessDidTerminate(_: WKWebView) {
+                loadTemplate()
             }
 
             public func webView(_: WKWebView, decidePolicyFor navigationAction: WKNavigationAction) async -> WKNavigationActionPolicy {
                 let decision = Self.navigationPolicy(
                     for: navigationAction.navigationType,
                     url: navigationAction.request.url,
-                    isMainFrame: navigationAction.targetFrame?.isMainFrame ?? true,
+                    isMainFrame: navigationAction.targetFrame?.isMainFrame ?? false,
                     hasCustomLinkHandler: parent.linkActivationHandler != nil
                 )
                 if navigationAction.navigationType == .linkActivated,
@@ -218,6 +245,7 @@ import WebKit
         public class CustomWebView: WKWebView {
             var contentHeight: CGFloat = 0
             private var lastAppliedMarkdownContent: String?
+            private var lastAppliedStylesheet: String?
 
             override public var intrinsicContentSize: CGSize {
                 .init(width: super.intrinsicContentSize.width, height: contentHeight)
@@ -237,6 +265,25 @@ import WebKit
                     menu.items.removeAll { $0.identifier == .init("WKMenuItemIdentifierReload") }
                 }
             #endif
+
+            func resetAppliedState() {
+                lastAppliedMarkdownContent = nil
+                lastAppliedStylesheet = nil
+            }
+
+            func markInitialStylesheetApplied(_ stylesheet: String) {
+                lastAppliedStylesheet = stylesheet
+            }
+
+            func updateStylesheet(_ stylesheet: String, force: Bool = false) {
+                guard force || stylesheet != lastAppliedStylesheet else { return }
+                lastAppliedStylesheet = stylesheet
+                __callAsyncJavaScript(
+                    "const el = document.getElementById('markdown-custom-stylesheet'); if (el) { el.textContent = stylesheet; }",
+                    arguments: ["stylesheet": stylesheet],
+                    inFrame: nil, in: .page, completionHandler: nil
+                )
+            }
 
             func updateMarkdownContent(_ markdownContent: String, force: Bool = false) {
                 guard force || markdownContent != lastAppliedMarkdownContent else { return }
